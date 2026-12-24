@@ -1,8 +1,8 @@
 # CyberGuard-IR: Offline Autonomous Incident Response Agent
 
-CyberGuard-IR is an offline, production-grade security orchestration, automation, and response (SOAR) system. It ingests raw logs, normalizes them, detects multi-stage threats using an unsupervised Machine Learning ensemble, maps activities to the MITRE ATT&CK kill chain using entity graphs, prioritizes incidents via a Composite Fidelity Ranking (CFR) score, and generates step-by-step containment playbooks using LangGraph and localized LLMs.
+CyberGuard-IR is an offline-oriented student prototype for security orchestration, automation, and response (SOAR). It ingests raw logs, normalizes them, detects multi-stage threats using an unsupervised Machine Learning ensemble, maps activities to the MITRE ATT&CK kill chain using entity graphs, prioritizes incidents via a Composite Fidelity Ranking (CFR) score, and generates step-by-step containment playbooks using LangGraph and localized LLMs.
 
-The entire system runs **100% offline** (zero external APIs/data transfers), satisfying strict banking regulatory compliance frameworks (RBI CSCRF, EU DORA, and PCI-DSS).
+The intended architecture uses local services and does not require external LLM APIs for the demonstration. Initial dependency and model installation may require a network connection. The project has not been independently audited for production use, regulatory compliance, or zero-egress guarantees.
 
 ---
 
@@ -18,15 +18,24 @@ The entire system runs **100% offline** (zero external APIs/data transfers), sat
 
 ---
 
-## 📋 Banking Compliance Mapping
+## 📋 Security and compliance context
 
-* **RBI CSCRF (Annex I, Sec 3):** All incident assessments, raw log linkages, and containment outcomes are logged immutably in a structured audit log (`cyberguard.audit.log`).
-* **EU DORA (Article 17 & 18):** Identifies and groups events into "Major ICT-Related Incidents" based on privilege compromises and exfiltration volumes.
-* **PCI-DSS (Req 12.10):** Restricts outbound data exfiltrations and initiates automated, auditable quarantines via FastMCP tools.
+The prototype explores concepts relevant to organizational incident-response
+requirements, including traceable incident analysis, incident categorization,
+and containment recommendations. These are design goals, not a determination
+of compliance with RBI CSCRF, EU DORA or PCI-DSS. A local audit-log file alone
+does not establish immutable logging, and generated playbooks require
+authorized review before use in a real environment.
+
+Use synthetic examples for development and evaluation. Do not enter real
+customer logs, credentials, or other sensitive records into the demo or commit
+generated audit logs, databases, or playbooks.
 
 ---
 
 ## 🚀 Setup & Execution
+
+Run the following commands from the `Autonomous agent` directory, not the repository root.
 
 ### 1. Prerequisites
 * Python 3.11
@@ -45,7 +54,7 @@ docker-compose up -d
 *(If Docker is not running, the system will seamlessly run and store events inside `cyberguard.db` SQLite database).*
 
 ### 4. Run the Pipeline Demo
-To run the end-to-end incident response lifecycle (which creates 250 baseline events and runs a simulated SSH brute force and data exfiltration attack):
+To run the local demonstration with synthetic events only:
 ```bash
 python run_pipeline.py
 ```
