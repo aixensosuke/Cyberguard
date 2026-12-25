@@ -14,5 +14,6 @@ langgraph
 faker
 elasticsearch==8.13.0
 pytest
+httpx
 uvicorn
 colorama

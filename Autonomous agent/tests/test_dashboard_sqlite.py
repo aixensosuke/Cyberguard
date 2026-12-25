@@ -1,0 +1,100 @@
+"""Regression tests for decoding synthetic SQLite incident rows."""
+import importlib
+import json
+import sqlite3
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from fastapi.testclient import TestClient
+
+# Import the real dashboard and config, but prevent audit-log writes by the
+# logging module during these tests. No real telemetry is read.
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+log_stub = types.ModuleType("src.utils.logging")
+log_stub.get_logger = lambda name: Mock()
+with patch.dict(sys.modules, {"src.utils.logging": log_stub}):
+    server = importlib.import_module("dashboard.server")
+
+
+class SQLiteIncidentTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.db = Path(directory.name) / "synthetic.db"
+        with sqlite3.connect(self.db) as conn:
+            conn.execute(
+                "CREATE TABLE incidents (incident_id TEXT PRIMARY KEY, "
+                "timestamp TEXT, entities TEXT, cfr_score REAL, "
+                "mitre_stage TEXT, details TEXT)"
+            )
+            conn.execute("CREATE TABLE events (event_id TEXT PRIMARY KEY)")
+        db_patch = patch.object(server.Config, "SQLITE_PATH", self.db)
+        es_patch = patch.object(server, "_get_es_client", return_value=None)
+        db_patch.start()
+        self.addCleanup(db_patch.stop)
+        es_patch.start()
+        self.addCleanup(es_patch.stop)
+        self.client = TestClient(server.app)
+        self.addCleanup(self.client.close)
+
+    def add_incident(self, entities, details, stage="Discovery", score=4.5):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute(
+                "INSERT INTO incidents VALUES (?, ?, ?, ?, ?, ?)",
+                ("synthetic-1", "2026-01-01T12:00:00", entities, score, stage, details),
+            )
+
+    def test_row_columns_override_duplicate_detail_fields(self):
+        self.add_incident(
+            json.dumps(["fictional-host"]),
+            json.dumps({
+                "incident_id": "different-id",
+                "timestamp": "different-timestamp",
+                "entities": {"invalid": "type"},
+                "cfr_score": "wrong-type",
+                "highest_mitre_stage": "Discovery",
+                "evidence_count": 2,
+            }),
+        )
+        response = self.client.get("/api/incidents")
+        self.assertEqual(response.status_code, 200)
+        row = response.json()[0]
+        self.assertEqual(row["incident_id"], "synthetic-1")
+        self.assertEqual(row["timestamp"], "2026-01-01T12:00:00")
+        self.assertEqual(row["entities"], ["fictional-host"])
+        self.assertEqual(row["cfr_score"], 4.5)
+        self.assertEqual(row["evidence_count"], 2)
+        stats = self.client.get("/api/stats")
+        self.assertEqual(stats.status_code, 200)
+        self.assertEqual(stats.json()["avg_cfr_score"], 4.5)
+
+    def test_legacy_stage_and_wrong_json_shapes(self):
+        self.add_incident('{"not": "a list"}', '[["extra", "untrusted"]]')
+        row = self.client.get("/api/incidents").json()[0]
+        self.assertEqual(row["entities"], [])
+        self.assertEqual(row["highest_mitre_stage"], "Discovery")
+        self.assertNotIn("extra", row)
+        stats = self.client.get("/api/stats").json()
+        self.assertEqual(stats["mitre_stage_counts"], {"Discovery": 1})
+
+    def test_malformed_json_preserves_available_stage(self):
+        self.add_incident("invalid json", "invalid json", stage=None)
+        row = self.client.get("/api/incidents").json()[0]
+        self.assertEqual(row["entities"], [])
+        self.assertEqual(row["highest_mitre_stage"], "Unknown")
+        self.assertEqual(self.client.get("/api/stats").json()["mitre_stage_counts"], {"Unknown": 1})
+
+    def test_valid_highest_stage_remains_visible(self):
+        self.add_incident('["fictional-host"]', '{"highest_mitre_stage":"Discovery"}', stage="Unknown")
+        row = self.client.get("/api/incidents").json()[0]
+        self.assertEqual(row["highest_mitre_stage"], "Discovery")
+        self.assertEqual(self.client.get("/api/stats").json()["mitre_stage_counts"], {"Discovery": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()

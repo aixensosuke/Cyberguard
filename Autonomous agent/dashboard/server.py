@@ -64,14 +64,26 @@ def get_incidents() -> List[Dict[str, Any]]:
     for r in rows:
         d = dict(r)
         try:
-            d["entities"] = json.loads(d.get("entities", "[]"))
-        except Exception:
-            d["entities"] = []
+            entities = json.loads(d.get("entities") or "[]")
+        except (TypeError, ValueError):
+            entities = []
+        d["entities"] = entities if isinstance(entities, list) else []
         try:
-            details = json.loads(d.get("details", "{}"))
-            d.update(details)
-        except Exception:
-            pass
+            details = json.loads(d.get("details") or "{}")
+        except (TypeError, ValueError):
+            details = {}
+        # The details payload duplicates persisted columns. Keep the row's
+        # incident identity, score, timestamp and decoded entities authoritative.
+        if isinstance(details, dict):
+            for key, value in details.items():
+                d.setdefault(key, value)
+        # Older rows may store the stage only in the dedicated SQLite column.
+        stage = d.get("highest_mitre_stage")
+        if not isinstance(stage, str) or not stage.strip():
+            stage = d.get("mitre_stage")
+        d["highest_mitre_stage"] = (
+            stage if isinstance(stage, str) and stage.strip() else "Unknown"
+        )
         results.append(d)
     return results
 
