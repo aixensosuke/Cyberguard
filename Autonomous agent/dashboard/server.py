@@ -4,7 +4,7 @@ Serves the dashboard UI and exposes REST endpoints backed by Elasticsearch (SQLi
 """
 import json
 import sqlite3
-import os
+from contextlib import closing
 import sys
 from pathlib import Path
 from typing import List, Dict, Any, Optional
@@ -37,6 +37,25 @@ def _get_es_client():
     return None
 
 
+def _query_sqlite(table: str, query: str, params: tuple = ()) -> List[sqlite3.Row]:
+    """Read an available table without creating a database during dashboard startup."""
+    db_path = Path(Config.SQLITE_PATH)
+    if not db_path.exists():
+        return []
+
+    # The pipeline owns schema creation. An existing file can still be empty
+    # or have only some tables while initialization is in progress.
+    uri = db_path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table,),
+        ).fetchone() is None:
+            return []
+        return conn.execute(query, params).fetchall()
+
+
 def get_incidents() -> List[Dict[str, Any]]:
     es = _get_es_client()
     if es:
@@ -51,15 +70,7 @@ def get_incidents() -> List[Dict[str, Any]]:
             logger.error("ES incidents query failed", error=str(e))
 
     # SQLite fallback
-    db_path = Config.SQLITE_PATH
-    if not os.path.exists(db_path):
-        return []
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM incidents ORDER BY cfr_score DESC")
-    rows = cur.fetchall()
-    conn.close()
+    rows = _query_sqlite("incidents", "SELECT * FROM incidents ORDER BY cfr_score DESC")
     results = []
     for r in rows:
         d = dict(r)
@@ -103,17 +114,11 @@ def get_playbook(incident_id: str) -> Optional[Dict[str, Any]]:
             logger.error("ES playbook query failed", error=str(e))
 
     # SQLite fallback
-    db_path = Config.SQLITE_PATH
-    if not os.path.exists(db_path):
-        return None
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM playbooks WHERE incident_id = ? LIMIT 1", (incident_id,))
-    row = cur.fetchone()
-    conn.close()
-    if row:
-        d = dict(row)
+    rows = _query_sqlite(
+        "playbooks", "SELECT * FROM playbooks WHERE incident_id = ? LIMIT 1", (incident_id,)
+    )
+    if rows:
+        d = dict(rows[0])
         try:
             d["mitigation_actions"] = json.loads(d.get("mitigation_actions", "[]"))
         except Exception:
@@ -141,13 +146,9 @@ def get_stats() -> Dict[str, Any]:
         except Exception:
             pass
     else:
-        db_path = Config.SQLITE_PATH
-        if os.path.exists(db_path):
-            conn = sqlite3.connect(db_path)
-            cur = conn.cursor()
-            cur.execute("SELECT COUNT(*) FROM events")
-            event_count = cur.fetchone()[0]
-            conn.close()
+        rows = _query_sqlite("events", "SELECT COUNT(*) FROM events")
+        if rows:
+            event_count = rows[0][0]
 
     return {
         "total_incidents": total,

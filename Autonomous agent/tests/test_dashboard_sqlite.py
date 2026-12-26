@@ -96,5 +96,56 @@ class SQLiteIncidentTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/stats").json()["mitre_stage_counts"], {"Discovery": 1})
 
 
+    def test_existing_empty_database_returns_empty_dashboard(self):
+        # SQLite may create the file before the pipeline initializes its tables.
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("DROP TABLE incidents")
+            conn.execute("DROP TABLE events")
+
+        self.assertEqual(self.client.get("/api/incidents").json(), [])
+        stats = self.client.get("/api/stats")
+        self.assertEqual(stats.status_code, 200)
+        self.assertEqual(stats.json(), {
+            "total_incidents": 0,
+            "avg_cfr_score": 0,
+            "total_events": 0,
+            "mitre_stage_counts": {},
+            "persistence_backend": "SQLite",
+        })
+        self.assertEqual(
+            self.client.get("/api/incidents/synthetic-1/playbook").status_code, 404
+        )
+
+    def test_partial_schema_retains_available_data(self):
+        self.add_incident('["fictional-host"]', '{}')
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("DROP TABLE events")
+            conn.execute(
+                "CREATE TABLE playbooks (incident_id TEXT, mitigation_actions TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO playbooks VALUES (?, ?)",
+                ("synthetic-1", '["Review synthetic incident"]'),
+            )
+
+        stats = self.client.get("/api/stats")
+        self.assertEqual(stats.status_code, 200)
+        self.assertEqual(stats.json()["total_incidents"], 1)
+        self.assertEqual(stats.json()["total_events"], 0)
+        self.assertEqual(stats.json()["avg_cfr_score"], 4.5)
+        playbook = self.client.get("/api/incidents/synthetic-1/playbook")
+        self.assertEqual(playbook.status_code, 200)
+        self.assertEqual(playbook.json()["mitigation_actions"], ["Review synthetic incident"])
+
+    def test_absent_database_is_not_created_by_dashboard_reads(self):
+        self.db.unlink()
+        self.assertEqual(self.client.get("/api/incidents").json(), [])
+        self.assertEqual(self.client.get("/api/stats").json()["total_events"], 0)
+        self.assertEqual(
+            self.client.get("/api/incidents/synthetic-1/playbook").status_code, 404
+        )
+        self.assertFalse(self.db.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
