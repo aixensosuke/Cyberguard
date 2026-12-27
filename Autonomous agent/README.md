@@ -64,3 +64,16 @@ Verify component logic and integrations using pytest:
 ```bash
 pytest -v
 ```
+
+For dashboard-only regression checks without real telemetry or an Elasticsearch
+service, run these commands from the project directory:
+
+```bash
+python -m unittest discover -s tests -p test_dashboard_sqlite.py -v
+node --test tests/test_dashboard_scores.js
+```
+
+The dashboard treats a score outside the documented 0–10 range or an
+unavailable score as unknown, not as zero. `/api/stats` reports
+`scored_incidents` alongside the total; its average includes measured scores
+only (including a real zero). The UI shows a dash when no score is available.

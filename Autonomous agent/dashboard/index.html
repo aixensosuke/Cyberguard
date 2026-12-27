@@ -497,8 +497,10 @@ function tick() {
 setInterval(tick, 1000); tick();
 
 // ── Colour helpers ─────────────────────────────────────────────────────────
-function cfrColor(s) { return s >= 7 ? '#f87171' : s >= 4 ? '#fbbf24' : '#34d399'; }
-function cfrLabel(s) { return s >= 7 ? 'CRITICAL' : s >= 4 ? 'HIGH' : s >= 2 ? 'MEDIUM' : 'LOW'; }
+function hasCfrScore(s) { return Number.isFinite(s) && s >= 0 && s <= 10; }
+function cfrColor(s) { return !hasCfrScore(s) ? 'var(--text-muted)' : s >= 7 ? '#f87171' : s >= 4 ? '#fbbf24' : '#34d399'; }
+function cfrLabel(s) { return !hasCfrScore(s) ? 'UNKNOWN' : s >= 7 ? 'CRITICAL' : s >= 4 ? 'HIGH' : s >= 2 ? 'MEDIUM' : 'LOW'; }
+function cfrText(s) { return hasCfrScore(s) ? s.toFixed(2) : '—'; }
 
 // ── State ──────────────────────────────────────────────────────────────────
 let incidents = [], selectedId = null, cfrChart = null;
@@ -508,7 +510,7 @@ async function loadStats() {
   try {
     const s = await fetch('/api/stats').then(r => r.json());
     document.getElementById('stat-incidents').textContent = s.total_incidents;
-    document.getElementById('stat-cfr').textContent = s.avg_cfr_score.toFixed(2);
+    document.getElementById('stat-cfr').textContent = s.scored_incidents === 0 ? '—' : cfrText(s.avg_cfr_score);
     document.getElementById('stat-events').textContent = Number(s.total_events).toLocaleString();
     document.getElementById('stat-stages').textContent = Object.keys(s.mitre_stage_counts).length;
     const badge = document.getElementById('backend-badge');
@@ -536,9 +538,9 @@ function renderList() {
     return;
   }
   el.innerHTML = incidents.map(inc => {
-    const cfr   = inc.cfr_score || 0;
+    const cfr   = inc.cfr_score;
     const color = cfrColor(cfr);
-    const pct   = Math.min(100, cfr * 10);
+    const pct   = hasCfrScore(cfr) ? cfr * 10 : 0;
     const stage = inc.highest_mitre_stage || 'Unknown';
     const ents  = (inc.entities || []).slice(0, 3);
     const ts    = inc.timestamp
@@ -554,7 +556,7 @@ function renderList() {
         <div class="cfr-row">
           <div class="cfr-sev" style="color:${color}">${cfrLabel(cfr)}</div>
           <div class="cfr-track"><div class="cfr-fill" style="width:${pct}%;background:${color}"></div></div>
-          <div class="cfr-num" style="color:${color}">${cfr.toFixed(2)}</div>
+          <div class="cfr-num" style="color:${color}">${cfrText(cfr)}</div>
         </div>
         <div class="tag-row">
           <span class="tag tag-mitre">⚔️ ${stage}</span>
@@ -596,7 +598,7 @@ async function selectIncident(id) {
 // ── CFR tab ────────────────────────────────────────────────────────────────
 function renderCFR(inc) {
   const bd    = inc.cfr_breakdown || {};
-  const score = inc.cfr_score || 0;
+  const score = inc.cfr_score;
   const color = cfrColor(score);
   const fields = [
     { key:'anomaly_score_avg',        label:'ML Anomaly Score' },
@@ -619,8 +621,8 @@ function renderCFR(inc) {
 
   document.getElementById('tab-cfr').innerHTML = `
     <div class="cfr-hero">
-      <div class="cfr-hero-score">${score.toFixed(2)}</div>
-      <div class="cfr-hero-label" style="color:${color}">CFR Score — ${cfrLabel(score)} severity</div>
+      <div class="cfr-hero-score">${cfrText(score)}</div>
+      <div class="cfr-hero-label" style="color:${color}">CFR Score — ${hasCfrScore(score) ? `${cfrLabel(score)} severity` : "unavailable"}</div>
       <div class="cfr-hero-id">${inc.incident_id} &nbsp;·&nbsp; ${inc.highest_mitre_stage || 'Unknown'} stage &nbsp;·&nbsp; ${(inc.entities||[]).length} entities</div>
     </div>
     <div class="breakdown-grid">${cards}</div>

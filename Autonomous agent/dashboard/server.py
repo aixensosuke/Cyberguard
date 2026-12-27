@@ -3,6 +3,7 @@ CyberGuard-IR Analyst Dashboard — FastAPI Backend
 Serves the dashboard UI and exposes REST endpoints backed by Elasticsearch (SQLite fallback).
 """
 import json
+import math
 import sqlite3
 from contextlib import closing
 import sys
@@ -56,6 +57,15 @@ def _query_sqlite(table: str, query: str, params: tuple = ()) -> List[sqlite3.Ro
         return conn.execute(query, params).fetchall()
 
 
+def _valid_cfr_score(value: Any) -> Optional[float]:
+    """Return a measured score in its documented range, or None if unavailable."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not 0 <= value <= 10 or not math.isfinite(value):
+        return None
+    return float(value)
+
+
 def get_incidents() -> List[Dict[str, Any]]:
     es = _get_es_client()
     if es:
@@ -65,7 +75,10 @@ def get_incidents() -> List[Dict[str, Any]]:
                 body={"query": {"match_all": {}}, "size": 100,
                       "sort": [{"cfr_score": {"order": "desc"}}]}
             )
-            return [h["_source"] for h in res["hits"]["hits"]]
+            results = [dict(h["_source"]) for h in res["hits"]["hits"]]
+            for incident in results:
+                incident["cfr_score"] = _valid_cfr_score(incident.get("cfr_score"))
+            return results
         except Exception as e:
             logger.error("ES incidents query failed", error=str(e))
 
@@ -74,6 +87,7 @@ def get_incidents() -> List[Dict[str, Any]]:
     results = []
     for r in rows:
         d = dict(r)
+        d["cfr_score"] = _valid_cfr_score(d.get("cfr_score"))
         try:
             entities = json.loads(d.get("entities") or "[]")
         except (TypeError, ValueError):
@@ -130,7 +144,8 @@ def get_playbook(incident_id: str) -> Optional[Dict[str, Any]]:
 def get_stats() -> Dict[str, Any]:
     incidents = get_incidents()
     total = len(incidents)
-    avg_cfr = round(sum(i.get("cfr_score", 0) for i in incidents) / total, 2) if total else 0
+    scores = [i["cfr_score"] for i in incidents if i["cfr_score"] is not None]
+    avg_cfr = round(sum(scores) / len(scores), 2) if scores else 0
     stages = {}
     for inc in incidents:
         stage = inc.get("highest_mitre_stage", "Unknown")
@@ -153,6 +168,7 @@ def get_stats() -> Dict[str, Any]:
     return {
         "total_incidents": total,
         "avg_cfr_score": avg_cfr,
+        "scored_incidents": len(scores),
         "total_events": event_count,
         "mitre_stage_counts": stages,
         "persistence_backend": "Elasticsearch" if es else "SQLite"

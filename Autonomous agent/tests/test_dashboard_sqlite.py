@@ -108,6 +108,7 @@ class SQLiteIncidentTests(unittest.TestCase):
         self.assertEqual(stats.json(), {
             "total_incidents": 0,
             "avg_cfr_score": 0,
+            "scored_incidents": 0,
             "total_events": 0,
             "mitre_stage_counts": {},
             "persistence_backend": "SQLite",
@@ -136,6 +137,63 @@ class SQLiteIncidentTests(unittest.TestCase):
         playbook = self.client.get("/api/incidents/synthetic-1/playbook")
         self.assertEqual(playbook.status_code, 200)
         self.assertEqual(playbook.json()["mitigation_actions"], ["Review synthetic incident"])
+
+    def test_invalid_scores_remain_unknown_and_do_not_bias_average(self):
+        samples = [
+            ("finite", 4.5), ("zero", 0.0), ("missing", None),
+            ("malformed", "not measured"), ("infinite", float("inf")),
+            ("outside-low", -1), ("outside-high", 11),
+        ]
+        with sqlite3.connect(self.db) as conn:
+            conn.executemany(
+                "INSERT INTO incidents VALUES (?, ?, ?, ?, ?, ?)",
+                [(key, "2026-01-01T12:00:00", "[]", score, "Unknown", "{}")
+                 for key, score in samples],
+            )
+
+        response = self.client.get("/api/incidents")
+        self.assertEqual(response.status_code, 200)
+        scores = {row["incident_id"]: row["cfr_score"] for row in response.json()}
+        self.assertEqual(scores, {
+            "finite": 4.5, "zero": 0.0, "missing": None,
+            "malformed": None, "infinite": None,
+            "outside-low": None, "outside-high": None,
+        })
+        stats = self.client.get("/api/stats")
+        self.assertEqual(stats.status_code, 200)
+        self.assertEqual(stats.json()["total_incidents"], len(samples))
+        self.assertEqual(stats.json()["avg_cfr_score"], 2.25)
+        self.assertEqual(stats.json()["scored_incidents"], 2)
+
+    def test_no_valid_scores_still_returns_numeric_average(self):
+        self.add_incident("[]", "{}", score=None)
+        stats = self.client.get("/api/stats")
+        self.assertEqual(stats.status_code, 200)
+        self.assertEqual(stats.json()["total_incidents"], 1)
+        self.assertEqual(stats.json()["avg_cfr_score"], 0)
+        self.assertEqual(stats.json()["scored_incidents"], 0)
+
+    def test_elasticsearch_scores_follow_same_display_contract(self):
+        es = Mock()
+        records = [
+            {"incident_id": "zero", "cfr_score": 0, "highest_mitre_stage": "Unknown"},
+            {"incident_id": "finite", "cfr_score": 8, "highest_mitre_stage": "Unknown"},
+            {"incident_id": "boolean", "cfr_score": True, "highest_mitre_stage": "Unknown"},
+            {"incident_id": "missing", "highest_mitre_stage": "Unknown"},
+        ]
+        es.search.return_value = {"hits": {"hits": [{"_source": r} for r in records]}}
+        es.count.return_value = {"count": 3}
+        with patch.object(server, "_get_es_client", return_value=es):
+            result = self.client.get("/api/incidents")
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual([r["cfr_score"] for r in result.json()], [0, 8, None, None])
+            stats = self.client.get("/api/stats").json()
+            self.assertEqual(stats["total_incidents"], 4)
+            self.assertEqual(stats["scored_incidents"], 2)
+            self.assertEqual(stats["avg_cfr_score"], 4)
+            self.assertEqual(stats["total_events"], 3)
+        self.assertIs(records[2]["cfr_score"], True)
+        self.assertNotIn("cfr_score", records[3])
 
     def test_absent_database_is_not_created_by_dashboard_reads(self):
         self.db.unlink()
