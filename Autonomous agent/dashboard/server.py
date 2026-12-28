@@ -66,6 +66,22 @@ def _valid_cfr_score(value: Any) -> Optional[float]:
     return float(value)
 
 
+def _normalize_incident_labels(incident: Dict[str, Any]) -> None:
+    """Keep malformed stage and entity labels from breaking dashboard consumers."""
+    entities = incident.get("entities")
+    incident["entities"] = (
+        [value.strip() for value in entities if isinstance(value, str) and value.strip()]
+        if isinstance(entities, list) else []
+    )
+    # Both older SQLite rows and Elasticsearch documents may use mitre_stage.
+    for key in ("highest_mitre_stage", "mitre_stage"):
+        value = incident.get(key)
+        if isinstance(value, str) and value.strip():
+            incident["highest_mitre_stage"] = value.strip()
+            return
+    incident["highest_mitre_stage"] = "Unknown"
+
+
 def get_incidents() -> List[Dict[str, Any]]:
     es = _get_es_client()
     if es:
@@ -78,6 +94,7 @@ def get_incidents() -> List[Dict[str, Any]]:
             results = [dict(h["_source"]) for h in res["hits"]["hits"]]
             for incident in results:
                 incident["cfr_score"] = _valid_cfr_score(incident.get("cfr_score"))
+                _normalize_incident_labels(incident)
             return results
         except Exception as e:
             logger.error("ES incidents query failed", error=str(e))
@@ -102,13 +119,7 @@ def get_incidents() -> List[Dict[str, Any]]:
         if isinstance(details, dict):
             for key, value in details.items():
                 d.setdefault(key, value)
-        # Older rows may store the stage only in the dedicated SQLite column.
-        stage = d.get("highest_mitre_stage")
-        if not isinstance(stage, str) or not stage.strip():
-            stage = d.get("mitre_stage")
-        d["highest_mitre_stage"] = (
-            stage if isinstance(stage, str) and stage.strip() else "Unknown"
-        )
+        _normalize_incident_labels(d)
         results.append(d)
     return results
 

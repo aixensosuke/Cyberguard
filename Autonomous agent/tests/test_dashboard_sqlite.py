@@ -195,6 +195,49 @@ class SQLiteIncidentTests(unittest.TestCase):
         self.assertIs(records[2]["cfr_score"], True)
         self.assertNotIn("cfr_score", records[3])
 
+    def test_sqlite_stage_and_entity_labels_are_normalized(self):
+        self.add_incident(
+            json.dumps([" fictional-host ", None, 42, {}, "", " "]),
+            json.dumps({"highest_mitre_stage": " ", "mitre_stage": "Wrong"}),
+            stage=" Discovery ",
+        )
+        response = self.client.get("/api/incidents")
+        self.assertEqual(response.status_code, 200)
+        row = response.json()[0]
+        self.assertEqual(row["entities"], ["fictional-host"])
+        self.assertEqual(row["highest_mitre_stage"], "Discovery")
+        self.assertEqual(
+            self.client.get("/api/stats").json()["mitre_stage_counts"],
+            {"Discovery": 1},
+        )
+
+    def test_elasticsearch_invalid_labels_do_not_break_dashboard(self):
+        es = Mock()
+        records = [
+            {"incident_id": "first", "cfr_score": 1, "highest_mitre_stage": ["Discovery"],
+             "mitre_stage": " Discovery ", "entities": {"not": "a list"}},
+            {"incident_id": "second", "cfr_score": 2, "highest_mitre_stage": None,
+             "mitre_stage": {}, "entities": [" host-2 ", None, ""]},
+            {"incident_id": "third", "cfr_score": 3, "highest_mitre_stage": "Discovery",
+             "mitre_stage": "Unknown", "entities": "host-3"},
+            {"incident_id": "fourth", "cfr_score": 0, "highest_mitre_stage": " ",
+             "entities": ["   ", 7, False]},
+        ]
+        es.search.return_value = {"hits": {"hits": [{"_source": record} for record in records]}}
+        es.count.return_value = {"count": 4}
+        with patch.object(server, "_get_es_client", return_value=es):
+            result = self.client.get("/api/incidents")
+            self.assertEqual(result.status_code, 200)
+            rows = result.json()
+            self.assertEqual([r["highest_mitre_stage"] for r in rows],
+                             ["Discovery", "Unknown", "Discovery", "Unknown"])
+            self.assertEqual([r["entities"] for r in rows], [[], ["host-2"], [], []])
+            stats = self.client.get("/api/stats")
+            self.assertEqual(stats.status_code, 200)
+            self.assertEqual(stats.json()["mitre_stage_counts"], {"Discovery": 2, "Unknown": 2})
+        self.assertEqual(records[0]["highest_mitre_stage"], ["Discovery"])
+        self.assertEqual(records[1]["entities"], [" host-2 ", None, ""])
+
     def test_absent_database_is_not_created_by_dashboard_reads(self):
         self.db.unlink()
         self.assertEqual(self.client.get("/api/incidents").json(), [])
